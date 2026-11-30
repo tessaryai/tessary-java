@@ -1,0 +1,15 @@
+# Weekly version updates for the build and the workflows. Framework modules declare Spring Boot, Spring AI and
+# LangChain4j as optional, so their bumps change what CI tests against, not what applications run.
+version: 2
+updates:
+  - package-ecosystem: maven
+    directory: /
+    schedule:
+      interval: weekly
+    groups:
+      maven-minor-and-patch:
+        update-types: [minor, patch]
+  - package-ecosystem: github-actions
+    directory: /
+    schedule:
+      interval: weekly
