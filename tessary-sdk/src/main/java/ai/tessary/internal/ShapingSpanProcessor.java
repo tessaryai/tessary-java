@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 package ai.tessary.internal;
 
+import ai.tessary.SpanFilter;
 import ai.tessary.TessaryAttributes;
 import ai.tessary.TessaryContext;
 import io.opentelemetry.api.common.AttributeKey;
@@ -17,13 +18,14 @@ import io.opentelemetry.sdk.trace.data.StatusData;
 import java.util.Collections;
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
 import java.util.WeakHashMap;
 import java.util.concurrent.atomic.AtomicBoolean;
 
 /**
  * Sits in front of Tessary's export processor and shapes each span as it ends: adds the {@link TessaryContext} that was
- * current when it started, then applies the content policy. The changes land on Tessary's copy only. Not part of the
- * public API.
+ * current when it started, then applies the content policy. The changes land on Tessary's copy only. A span started in
+ * an excluded scope, or one the span filter refuses, never reaches Tessary's export processor. Not part of the public API.
  */
 public final class ShapingSpanProcessor implements SpanProcessor {
 
@@ -32,14 +34,26 @@ public final class ShapingSpanProcessor implements SpanProcessor {
     private final SpanProcessor delegate;
     private final DeliveryCounter counter;
     private final ContentPolicy policy;
+    private final @org.jspecify.annotations.Nullable SpanFilter filter;
     // Weak keys: a span that never ends is not kept alive by its scope.
     private final Map<ReadableSpan, TessaryContext> scopes = Collections.synchronizedMap(new WeakHashMap<>());
+    private final Set<ReadableSpan> excluded =
+            Collections.synchronizedSet(Collections.newSetFromMap(new WeakHashMap<>()));
     private final AtomicBoolean active = new AtomicBoolean(true);
 
     public ShapingSpanProcessor(SpanProcessor delegate, DeliveryCounter counter, ContentPolicy policy) {
+        this(delegate, counter, policy, null);
+    }
+
+    public ShapingSpanProcessor(
+            SpanProcessor delegate,
+            DeliveryCounter counter,
+            ContentPolicy policy,
+            @org.jspecify.annotations.Nullable SpanFilter filter) {
         this.delegate = delegate;
         this.counter = counter;
         this.policy = policy;
+        this.filter = filter;
     }
 
     @Override
@@ -48,6 +62,10 @@ public final class ShapingSpanProcessor implements SpanProcessor {
             return;
         }
         TessaryContext scope = TessaryContext.fromContext(parentContext);
+        if (scope.isExcluded()) {
+            excluded.add(span);
+            return;
+        }
         if (!scope.isEmpty()) {
             scopes.put(span, scope);
         }
@@ -64,7 +82,23 @@ public final class ShapingSpanProcessor implements SpanProcessor {
         if (!active.get()) {
             return;
         }
+        if (excluded.remove(span)) {
+            return;
+        }
         TessaryContext scope = scopes.remove(span);
+        if (filter != null) {
+            try {
+                if (!filter.shouldExport(span)) {
+                    return;
+                }
+            } catch (Throwable e) {
+                LOG.log(
+                        java.util.logging.Level.WARNING,
+                        e,
+                        () -> "tessary span filter failed; the span was kept out of Tessary's copy");
+                return;
+            }
+        }
         ReadableSpan shaped;
         try {
             shaped = shape(span, scope, policy);
@@ -104,6 +138,7 @@ public final class ShapingSpanProcessor implements SpanProcessor {
             return CompletableResultCode.ofSuccess();
         }
         scopes.clear();
+        excluded.clear();
         return delegate.shutdown();
     }
 

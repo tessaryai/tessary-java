@@ -227,6 +227,7 @@ public final class Tessary implements AutoCloseable {
         private @Nullable Resource resource;
         private @Nullable Boolean captureContent;
         private @Nullable Redactor redactor;
+        private @Nullable SpanFilter spanFilter;
         private Duration exportTimeout = Duration.ofSeconds(10);
         private Settings settings = Settings.system();
         private @Nullable SpanExporter spanExporter;
@@ -280,6 +281,12 @@ public final class Tessary implements AutoCloseable {
         /** Rewrites or drops attribute values on Tessary's copy of spans and span events. */
         public Builder redactor(@Nullable Redactor redactor) {
             this.redactor = redactor;
+            return this;
+        }
+
+        /** Which spans reach Tessary; every span when unset. Your other exporters still receive every span. */
+        public Builder spanFilter(@Nullable SpanFilter spanFilter) {
+            this.spanFilter = spanFilter;
             return this;
         }
 
@@ -355,7 +362,8 @@ public final class Tessary implements AutoCloseable {
                     BatchSpanProcessor.builder(new CountingSpanExporter(exporter, counter))
                             .build(),
                     counter,
-                    policy);
+                    policy,
+                    spanFilter);
             OpenTelemetrySdk sdk = null;
             if (withSdk) {
                 Resource base = Resource.getDefault();
