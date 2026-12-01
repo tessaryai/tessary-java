@@ -191,6 +191,51 @@ class TessaryTest {
     }
 
     @Test
+    void anExcludedScopeKeepsItsWholeTraceOutOfTessarysCopyOnly() {
+        try (Tessary tessary = builder().build()) {
+            Tracer tracer = provider(tessary).get("test");
+            try (Scope ignored =
+                    TessaryContext.builder().callSite("self").excluded(true).makeCurrent()) {
+                // A new trace that keeps the scope, as an application starts one for background work.
+                Span root = tracer.spanBuilder("invoke_agent")
+                        .setParent(io.opentelemetry.context.Context.current().with(Span.getInvalid()))
+                        .startSpan();
+                try (Scope inner = root.makeCurrent()) {
+                    tracer.spanBuilder("chat")
+                            .setAttribute(OPERATION, "chat")
+                            .startSpan()
+                            .end();
+                } finally {
+                    root.end();
+                }
+            }
+            tracer.spanBuilder("after").startSpan().end();
+            FlushResult result = tessary.flush(Duration.ofSeconds(5));
+
+            // Bug: work Tessary must not see (its own analysis of these traces) feeds back into it.
+            assertThat(only(tessaryExporter).getName()).isEqualTo("after");
+            assertThat(otherExporter.getFinishedSpanItems())
+                    .extracting(SpanData::getName)
+                    .containsExactlyInAnyOrder("chat", "invoke_agent", "after");
+            assertThat(result.exported()).isEqualTo(1);
+        }
+    }
+
+    @Test
+    void aNestedScopeCanSendAgainInsideAnExcludedOne() {
+        try (Scope outer = TessaryContext.builder().excluded(true).makeCurrent()) {
+            assertThat(TessaryContext.current().isExcluded()).isTrue();
+            assertThat(TessaryContext.current().isEmpty()).isFalse();
+            try (Scope keep = TessaryContext.builder().callSite("x").makeCurrent()) {
+                assertThat(TessaryContext.current().isExcluded()).isTrue();
+            }
+            try (Scope send = TessaryContext.builder().excluded(false).makeCurrent()) {
+                assertThat(TessaryContext.current().isExcluded()).isFalse();
+            }
+        }
+    }
+
+    @Test
     void aNestedContextKeepsWhatItDoesNotSet() {
         try (Scope outer = TessaryContext.builder().sessionId("s").userId("u").makeCurrent();
                 Scope inner = TessaryContext.builder().userId("u2").makeCurrent()) {

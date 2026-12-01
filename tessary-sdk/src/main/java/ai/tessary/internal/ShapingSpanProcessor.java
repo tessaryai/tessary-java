@@ -17,13 +17,14 @@ import io.opentelemetry.sdk.trace.data.StatusData;
 import java.util.Collections;
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
 import java.util.WeakHashMap;
 import java.util.concurrent.atomic.AtomicBoolean;
 
 /**
  * Sits in front of Tessary's export processor and shapes each span as it ends: adds the {@link TessaryContext} that was
- * current when it started, then applies the content policy. The changes land on Tessary's copy only. Not part of the
- * public API.
+ * current when it started, then applies the content policy. The changes land on Tessary's copy only. A span started in
+ * an excluded scope never reaches Tessary's export processor. Not part of the public API.
  */
 public final class ShapingSpanProcessor implements SpanProcessor {
 
@@ -34,6 +35,8 @@ public final class ShapingSpanProcessor implements SpanProcessor {
     private final ContentPolicy policy;
     // Weak keys: a span that never ends is not kept alive by its scope.
     private final Map<ReadableSpan, TessaryContext> scopes = Collections.synchronizedMap(new WeakHashMap<>());
+    private final Set<ReadableSpan> excluded =
+            Collections.synchronizedSet(Collections.newSetFromMap(new WeakHashMap<>()));
     private final AtomicBoolean active = new AtomicBoolean(true);
 
     public ShapingSpanProcessor(SpanProcessor delegate, DeliveryCounter counter, ContentPolicy policy) {
@@ -48,6 +51,10 @@ public final class ShapingSpanProcessor implements SpanProcessor {
             return;
         }
         TessaryContext scope = TessaryContext.fromContext(parentContext);
+        if (scope.isExcluded()) {
+            excluded.add(span);
+            return;
+        }
         if (!scope.isEmpty()) {
             scopes.put(span, scope);
         }
@@ -62,6 +69,9 @@ public final class ShapingSpanProcessor implements SpanProcessor {
     @Override
     public void onEnd(ReadableSpan span) {
         if (!active.get()) {
+            return;
+        }
+        if (excluded.remove(span)) {
             return;
         }
         TessaryContext scope = scopes.remove(span);
@@ -104,6 +114,7 @@ public final class ShapingSpanProcessor implements SpanProcessor {
             return CompletableResultCode.ofSuccess();
         }
         scopes.clear();
+        excluded.clear();
         return delegate.shutdown();
     }
 
