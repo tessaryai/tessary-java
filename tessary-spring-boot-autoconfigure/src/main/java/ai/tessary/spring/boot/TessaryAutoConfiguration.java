@@ -2,6 +2,7 @@
 package ai.tessary.spring.boot;
 
 import ai.tessary.Redactor;
+import ai.tessary.SpanFilter;
 import ai.tessary.Tessary;
 import ai.tessary.prompts.PromptClient;
 import org.springframework.beans.factory.ObjectProvider;
@@ -18,7 +19,8 @@ import org.springframework.context.annotation.Configuration;
 /**
  * Sends the spans of the OpenTelemetry SDK Spring Boot configures to Tessary as well, and offers a
  * {@link PromptClient}. Turns on when {@code tessary.token} (or {@code TESSARY_TOKEN}) has text and
- * {@code tessary.enabled} is not {@code false}. Every {@link Redactor} bean applies, in order.
+ * {@code tessary.enabled} is not {@code false}. Every {@link Redactor} bean applies, in order, and a
+ * span reaches Tessary only when every {@link SpanFilter} bean accepts it.
  *
  * <p>Tessary joins through an {@link SdkTracerProviderBuilderCustomizer}, never as a span exporter or batch processor
  * bean, so the application's own exporters keep running as configured.
@@ -35,6 +37,7 @@ public class TessaryAutoConfiguration {
     public Tessary tessary(
             TessaryProperties properties,
             ObjectProvider<Redactor> redactor,
+            ObjectProvider<SpanFilter> spanFilter,
             org.springframework.core.env.Environment env) {
         // tessary.capture-content, else OpenTelemetry's own switch set to true in Spring configuration
         // (application.yml),
@@ -55,6 +58,7 @@ public class TessaryAutoConfiguration {
                 .adminToken(properties.getAdminToken())
                 .captureContent(capture)
                 .redactor(RedactorChain.of(redactor.orderedStream().toList()))
+                .spanFilter(spanFilter.orderedStream().reduce(SpanFilter::and).orElse(null))
                 .exportTimeout(properties.getExportTimeout());
         if (properties.getEndpoint() != null) {
             builder.endpoint(properties.getEndpoint());

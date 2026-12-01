@@ -4,6 +4,7 @@ package ai.tessary.spring.boot;
 import static org.assertj.core.api.Assertions.assertThat;
 
 import ai.tessary.Redactor;
+import ai.tessary.SpanFilter;
 import ai.tessary.Tessary;
 import ai.tessary.TessaryContext;
 import ai.tessary.prompts.PromptClient;
@@ -182,6 +183,47 @@ class TessaryAutoConfigurationTest {
         // Bug: with two redactors Spring finds no unique one and Tessary exports everything unredacted.
         assertThat(bodies).noneMatch(b -> b.contains("+15550100") || b.contains("ada@example.com"));
         assertThat(bodies).anyMatch(b -> b.contains("[email]"));
+    }
+
+    @SpringBootConfiguration
+    @EnableAutoConfiguration
+    static class AppWithSpanFilters {
+        @Bean
+        SpanFilter agentsOnly() {
+            return SpanFilter.instrumentationScopes("com.example.agents");
+        }
+
+        @Bean
+        SpanFilter noHealthChecks() {
+            return span -> !span.getName().equals("health");
+        }
+    }
+
+    @Test
+    void aSpanReachesTessaryOnlyWhenEverySpanFilterBeanAcceptsIt() {
+        try (ConfigurableApplicationContext context = run(AppWithSpanFilters.class, endpoint(), "tessary.token=t")) {
+            Tessary tessary = context.getBean(Tessary.class);
+            OpenTelemetry openTelemetry = context.getBean(OpenTelemetry.class);
+            openTelemetry
+                    .getTracer("com.example.agents.rca")
+                    .spanBuilder("agent-span")
+                    .startSpan()
+                    .end();
+            openTelemetry
+                    .getTracer("com.example.agents")
+                    .spanBuilder("health")
+                    .startSpan()
+                    .end();
+            openTelemetry
+                    .getTracer("org.springframework.web")
+                    .spanBuilder("http-span")
+                    .startSpan()
+                    .end();
+            assertThat(tessary.flush().ok()).isTrue();
+        }
+        // Bug: a web app's HTTP spans, including the requests Tessary's own export makes, reach Tessary.
+        assertThat(bodies).anyMatch(b -> b.contains("agent-span"));
+        assertThat(bodies).noneMatch(b -> b.contains("http-span") || b.contains("health"));
     }
 
     @Test

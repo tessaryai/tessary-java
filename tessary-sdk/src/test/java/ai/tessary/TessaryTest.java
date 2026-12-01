@@ -222,6 +222,39 @@ class TessaryTest {
     }
 
     @Test
+    void theSpanFilterDecidesWhatReachesTessaryAndAFailingFilterKeepsTheSpanOut() {
+        SpanFilter filter = SpanFilter.instrumentationScopes("com.example.agents")
+                .and(span -> {
+                    if (span.getName().equals("boom")) {
+                        throw new IllegalStateException("bad filter");
+                    }
+                    return true;
+                });
+        try (Tessary tessary = builder().spanFilter(filter).build()) {
+            SdkTracerProvider provider = provider(tessary);
+            provider.get("com.example.agents.rca")
+                    .spanBuilder("kept")
+                    .startSpan()
+                    .end();
+            provider.get("com.example.agents").spanBuilder("boom").startSpan().end();
+            provider.get("com.example.agentsx")
+                    .spanBuilder("near-miss")
+                    .startSpan()
+                    .end();
+            provider.get("org.springframework.web")
+                    .spanBuilder("http")
+                    .startSpan()
+                    .end();
+            tessary.flush(Duration.ofSeconds(5));
+
+            assertThat(only(tessaryExporter).getName()).isEqualTo("kept");
+            assertThat(otherExporter.getFinishedSpanItems()).hasSize(4);
+        }
+        assertThatThrownBy(() -> SpanFilter.instrumentationScopes()).isInstanceOf(IllegalArgumentException.class);
+        assertThatThrownBy(() -> SpanFilter.instrumentationScopes(" ")).isInstanceOf(IllegalArgumentException.class);
+    }
+
+    @Test
     void aNestedScopeCanSendAgainInsideAnExcludedOne() {
         try (Scope outer = TessaryContext.builder().excluded(true).makeCurrent()) {
             assertThat(TessaryContext.current().isExcluded()).isTrue();
