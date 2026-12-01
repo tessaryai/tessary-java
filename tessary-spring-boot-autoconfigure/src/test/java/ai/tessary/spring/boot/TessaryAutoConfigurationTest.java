@@ -226,6 +226,25 @@ class TessaryAutoConfigurationTest {
         assertThat(bodies).noneMatch(b -> b.contains("http-span") || b.contains("health"));
     }
 
+    /** An application whose own package covers the SDK's, as Tessary's backend in {@code ai.tessary} does. */
+    @SpringBootConfiguration
+    @EnableAutoConfiguration
+    @org.springframework.context.annotation.ComponentScan("ai.tessary.spring.boot")
+    static class AppScanningTheSdksPackage {}
+
+    @Test
+    void anAppWhoseComponentScanCoversTheSdkStartsWithoutAToken() {
+        // Bug: the scan picks up the tracer-provider configuration on its own, which then asks for a Tessary bean no
+        // token created, and the application fails to start.
+        try (ConfigurableApplicationContext context = run(AppScanningTheSdksPackage.class, endpoint())) {
+            assertThat(context.getBeansOfType(Tessary.class)).isEmpty();
+        }
+        try (ConfigurableApplicationContext context =
+                run(AppScanningTheSdksPackage.class, endpoint(), "tessary.token=t")) {
+            assertThat(context.getBeansOfType(Tessary.class)).hasSize(1);
+        }
+    }
+
     @Test
     void withoutATokenOrWhenDisabledTessaryStaysOff() {
         try (ConfigurableApplicationContext context = run(App.class, endpoint())) {

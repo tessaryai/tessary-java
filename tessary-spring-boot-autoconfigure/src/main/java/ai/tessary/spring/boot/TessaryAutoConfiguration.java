@@ -14,7 +14,7 @@ import org.springframework.boot.context.properties.EnableConfigurationProperties
 import org.springframework.boot.micrometer.tracing.opentelemetry.autoconfigure.SdkTracerProviderBuilderCustomizer;
 import org.springframework.context.annotation.Bean;
 import org.springframework.context.annotation.Conditional;
-import org.springframework.context.annotation.Configuration;
+import org.springframework.context.annotation.Import;
 
 /**
  * Sends the spans of the OpenTelemetry SDK Spring Boot configures to Tessary as well, and offers a
@@ -29,6 +29,7 @@ import org.springframework.context.annotation.Configuration;
 @ConditionalOnClass(Tessary.class)
 @ConditionalOnBooleanProperty(name = "tessary.enabled", matchIfMissing = true)
 @Conditional(OnTessaryToken.class)
+@Import(TessaryAutoConfiguration.TracerProviderConfiguration.class)
 @EnableConfigurationProperties(TessaryProperties.class)
 public class TessaryAutoConfiguration {
 
@@ -73,7 +74,11 @@ public class TessaryAutoConfiguration {
         return tessary.prompts();
     }
 
-    @Configuration(proxyBeanMethods = false)
+    /**
+     * Imported rather than annotated {@code @Configuration}: an application whose component scan covers
+     * {@code ai.tessary} would otherwise pick this class up on its own, without the conditions above, and fail at startup
+     * asking for a {@link Tessary} that no token created.
+     */
     @ConditionalOnClass(SdkTracerProviderBuilderCustomizer.class)
     static class TracerProviderConfiguration {
 
