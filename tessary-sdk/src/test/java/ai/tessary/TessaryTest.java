@@ -222,6 +222,83 @@ class TessaryTest {
     }
 
     @Test
+    void aScopeGivenOnlyToSetParentReachesTheChildrenOfASpanMadeCurrentDirectly() {
+        try (Tessary tessary = builder().build()) {
+            Tracer tracer = provider(tessary).get("test");
+            // The scope rides on the root's parent context only; span.makeCurrent() builds from Context.current().
+            io.opentelemetry.context.Context sent = TessaryContext.builder()
+                    .callSite("rca")
+                    .sessionId("s1")
+                    .build()
+                    .storeInContext(io.opentelemetry.context.Context.root());
+            io.opentelemetry.context.Context kept = TessaryContext.builder()
+                    .callSite("self")
+                    .excluded(true)
+                    .build()
+                    .storeInContext(io.opentelemetry.context.Context.root());
+            for (io.opentelemetry.context.Context parent : List.of(sent, kept)) {
+                Span root = tracer.spanBuilder("invoke_agent").setParent(parent).startSpan();
+                try (Scope inner = root.makeCurrent()) {
+                    Span step = tracer.spanBuilder("step").startSpan();
+                    try (Scope deeper = step.makeCurrent()) {
+                        tracer.spanBuilder("chat")
+                                .setAttribute(OPERATION, "chat")
+                                .startSpan()
+                                .end();
+                    } finally {
+                        step.end();
+                    }
+                } finally {
+                    root.end();
+                }
+            }
+            tessary.flush(Duration.ofSeconds(5));
+
+            Map<String, SpanData> byName = new java.util.HashMap<>();
+            for (SpanData span : tessaryExporter.getFinishedSpanItems()) {
+                byName.put(span.getName(), span);
+            }
+            // Bug: the excluded trace's spans leak into Tessary's copy, three more than the first trace's.
+            assertThat(byName).containsOnlyKeys("invoke_agent", "step", "chat");
+            assertThat(tessaryExporter.getFinishedSpanItems()).hasSize(3);
+            // Bug: the LLM call two levels down goes out with no call site, so Tessary counts it as untagged.
+            assertThat(byName.get("chat").getAttributes().get(TessaryAttributes.CALL_SITE_ID))
+                    .isEqualTo("rca");
+            assertThat(byName.get("step").getAttributes().get(TessaryAttributes.SESSION_ID))
+                    .isEqualTo("s1");
+            assertThat(otherExporter.getFinishedSpanItems()).hasSize(6);
+        }
+    }
+
+    @Test
+    void aScopeInTheContextStillWinsOverTheParentSpans() {
+        try (Tessary tessary = builder().build()) {
+            Tracer tracer = provider(tessary).get("test");
+            Span root;
+            try (Scope excluded = TessaryContext.builder().excluded(true).makeCurrent()) {
+                root = tracer.spanBuilder("invoke_agent").startSpan();
+            }
+            try (Scope inner = root.makeCurrent();
+                    Scope send = TessaryContext.builder()
+                            .callSite("sent")
+                            .excluded(false)
+                            .makeCurrent()) {
+                tracer.spanBuilder("chat")
+                        .setAttribute(OPERATION, "chat")
+                        .startSpan()
+                        .end();
+            } finally {
+                root.end();
+            }
+            tessary.flush(Duration.ofSeconds(5));
+
+            // Bug: a block that asks to be sent again is overruled by the excluded parent span.
+            SpanData chat = only(tessaryExporter);
+            assertThat(chat.getAttributes().get(TessaryAttributes.CALL_SITE_ID)).isEqualTo("sent");
+        }
+    }
+
+    @Test
     void theSpanFilterDecidesWhatReachesTessaryAndAFailingFilterKeepsTheSpanOut() {
         SpanFilter filter = SpanFilter.instrumentationScopes("com.example.agents")
                 .and(span -> {
